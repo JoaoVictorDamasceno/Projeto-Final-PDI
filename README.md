@@ -13,7 +13,7 @@ caixas do ground truth:
 | Modo       | Como ativar  | O que é                                                   |
 | ---------- | ------------ | --------------------------------------------------------- |
 | `projeto`  | sem flag     | contorno por componente + filtros de ruído (nossa versão) |
-| `baseline` | `--baseline` | reprodução fiel ao artigo, sem nenhum filtro              |
+| `baseline` | `--baseline` | nossa interpretação do artigo, sem nenhum filtro          |
 
 Detalhes e justificativa na seção [Modos](#modos-projeto-e-baseline).
 
@@ -40,15 +40,15 @@ realtime-polyp-detection-yolo/
 │   │   └── scan_multibox_sources.py   # inventário bruto de imagens com mais de 1 pólipo (sem filtro)
 │   │
 │   ├── training/
-│   │   └── train_yolo.py         # fine-tuning das variantes
+│   │   └── train_yolo.py         # fine-tuning (--variants, --seed, --imgsz); manifesto incremental
 │   │
 │   ├── optimization/
-│   │   └── quantize_tensorrt.py  # exportação FP16 via TensorRT
+│   │   └── quantize_tensorrt.py  # exportação FP16 via TensorRT; registra versões e GPU no manifesto
 │   │
 │   ├── evaluation/
-│   │   ├── benchmark.py          # FPS (lendo imagens do disco) + Precisão/Recall/mAP@0.5
-│   │   ├── benchmark_mem.py      # FPS (imagens já em memória), sem métricas
-│   │   └── plot_results.py       # gráficos de FPS e trade-off mAP x FPS
+│   │   ├── benchmark.py          # FPS (disco, várias rodadas, média ± desvio) + Precisão/Recall/mAP@0.5
+│   │   ├── benchmark_mem.py      # FPS (imagens em memória, mesmo protocolo), sem métricas
+│   │   └── plot_results.py       # gráficos de FPS (com barras de desvio) e trade-off mAP x FPS (--suffix)
 │   │
 │   ├── enhancement/               # Fase 7 — ainda não implementado
 │   │   ├── preprocessing.py
@@ -87,7 +87,7 @@ O artigo descreve a geração das caixas e o protocolo de FPS de forma que deixa
 margem para interpretação, e o projeto faz algumas escolhas próprias. Para
 medir o efeito de cada uma, os dois modos existem lado a lado. O que muda:
 
-| Etapa                     | `baseline` (fiel ao artigo)                                 | `projeto` (padrão)                                                    |
+| Etapa                     | `baseline` (interpretação do artigo)                        | `projeto` (padrão)                                                    |
 | ------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------- |
 | CVC-ClinicDB e ETIS-Larib | **uma** caixa por imagem, com os extremos de toda a máscara | uma caixa por contorno externo, descartando contornos de área < 2 px² |
 | HyperKvasir               | todas as caixas do JSON (label `polyp`), como vieram        | descarta a caixa 100% contida em outra da mesma imagem                |
@@ -100,7 +100,11 @@ idêntica nos dois modos.
 
 "Extremos da máscara inteira" é a nossa interpretação do artigo (Seção 3.1),
 que fala em coordenadas extremas da máscara sem detalhar o caso de várias
-lesões. A motivação, as alternativas e a validação estão em
+lesões. O baseline é uma leitura plausível, não uma reprodução confirmada.
+Só 60 das 1808 imagens (4 das 181 de teste) têm caixas diferentes entre os
+modos, então diferenças de mAP entre eles não são distinguíveis de ruído no
+teste completo; os modos devem ser lidos como análise de sensibilidade, não
+como melhoria demonstrada. A motivação, as alternativas e a validação estão em
 `docs/decisions_log.md` (entrada 007).
 
 Cada modo grava tudo em pastas próprias (`data/processed/<modo>`,
@@ -202,8 +206,24 @@ python pipeline.py \
 ```
 
 As etapas são: dados, validação, treino, quantização, benchmark,
-benchmark_mem e gráficos. O pipeline imprime o modo ativo no início
-(`=== MODO: ... ===`) e usa as pastas do modo em todas as etapas.
+benchmark_mem e gráficos (disco e memória). O pipeline imprime o modo e a semente
+no início (`=== MODO: ... ===`) e usa as pastas do modo em todas as etapas.
+
+Opções úteis do pipeline:
+
+| Opção         | Efeito                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------------- |
+| `--variants`  | variantes treinadas; padrão `n m` (o `xl` não é treinado, ver [Escopo](#escopo-e-desvios-do-artigo)) |
+| `--imgsz`     | repassado ao treino, à quantização e aos benchmarks (padrão 640)                                     |
+| `--seed`      | semente do treino; com valor diferente de 42, manifestos, tabelas e gráficos ganham `_s<seed>`       |
+| `--rounds`    | rodadas de FPS por configuração nos benchmarks (padrão 5)                                            |
+| `--workspace` | GB de workspace do TensorRT (padrão 4; reduzir em GPUs de 6 GB pode mudar o FPS)                     |
+
+O pipeline presume uma única máquina. O engine TensorRT só vale para a GPU e a
+versão do TensorRT em que foi gerado, e o `training_manifest.json` guarda
+caminhos absolutos dos `.pt`. Se o treino e a inferência ocorrem em máquinas
+diferentes, copie os `.pt`, ajuste os caminhos do manifesto e rode `quantize`,
+`benchmark` e `benchmark_mem` na máquina de inferência (`--skip data validate train`).
 
 Cada etapa também roda sozinha (chamando o script direto dentro de `src/`).
 Use `--skip` pra pular etapa já feita, por exemplo pra só refazer o
@@ -218,11 +238,57 @@ Os valores aceitos por `--skip` são `data`, `validate`, `train`, `quantize`,
 passar as pastas do modo certo (por exemplo `--project results/checkpoints/baseline`
 no treino), porque os padrões dos scripts não separam por modo.
 
+## Treino
+
+```bash
+python src/training/train_yolo.py \
+    --data data/processed/<modo>/data.yaml \
+    --project results/checkpoints/<modo> \
+    --variants n m [--seed 42] [--imgsz 640]
+```
+
+- O manifesto (`training_manifest.json`) é gravado a cada modelo concluído e
+  mesclado com o existente. Um erro em um modelo (por exemplo, falta de memória)
+  não interrompe os demais; o script sai com código 1 no fim, listando as falhas.
+- Com `--seed` diferente de 42, as pastas e o manifesto ganham o sufixo `_s<seed>`
+  (`training_manifest_s7.json`); os treinos da semente 42 não são tocados.
+- `training_env.json` registra as versões de Ultralytics e torch, a GPU e os
+  hiperparâmetros efetivos de cada execução.
+- Treinar o nano com 2 ou 3 sementes é a forma de medir o ruído de treino:
+  o teste tem só 181 imagens, e diferenças de alguns pontos de mAP entre
+  execuções são esperadas.
+
+## Quantização
+
+```bash
+python src/optimization/quantize_tensorrt.py \
+    --manifest results/checkpoints/<modo>/training_manifest.json \
+    --out-manifest results/checkpoints/<modo>/quant_manifest.json \
+    [--workspace 4]
+```
+
+Exporte na máquina que fará o benchmark. Cada entrada do `quant_manifest.json`
+registra `imgsz`, `workspace` e o ambiente (Ultralytics, torch, TensorRT, GPU).
+Falhas de exportação são listadas no fim e o script sai com código 1; o manifesto
+contém só os modelos que funcionaram. O "Base FP32" dos benchmarks é o `.pt`
+(PyTorch) e o FP16 é o engine TensorRT, então o ganho do FP16 mistura o efeito
+do runtime com o da precisão. Não há engine FP32 ainda.
+
 ## Benchmarks de FPS
 
 Existem dois scripts de benchmark, na mesma pasta (`src/evaluation/`). Eles usam
 os mesmos pesos `.pt` e engines `.engine` (lidos do `quant_manifest.json`) e só
 diferem em **o que entra na medição de FPS**:
+
+Protocolo (igual nos dois): cada rodada passa por **todas** as imagens de teste
+(181), com FPS = imagens / soma dos tempos por chamada (Seção 3.4 do artigo). São
+10 chamadas de aquecimento e uma passada completa descartada, depois `--rounds`
+rodadas medidas (padrão 5), com sincronização da GPU após cada chamada. O CSV traz
+média, desvio, mínimo, máximo, FPS por rodada, latência média e p95, e uma leitura
+de clock, temperatura e potência da GPU ao fim das rodadas de cada configuração.
+O log avisa se o desvio entre rodadas passa de 5% da média; nesse caso, descarte
+a execução. A leitura de GPU é pontual: ela não detecta uma GPU presa em clock
+baixo de forma constante, então confira o clock registrado contra o esperado.
 
 | Script             | Entrada do `predict`         | O FPS inclui                                                               |          Métricas           |
 | ------------------ | ---------------------------- | -------------------------------------------------------------------------- | :-------------------------: |
@@ -242,7 +308,8 @@ python src/evaluation/benchmark.py \
     --quant-manifest results/checkpoints/<modo>/quant_manifest.json \
     --data data/processed/<modo>/data.yaml \
     --out results/tables/<modo>/table1_results.csv \
-    --test-images-dir data/processed/<modo>/images/test
+    --test-images-dir data/processed/<modo>/images/test \
+    [--rounds 5]
 
 # FPS com imagens em memória (sem métricas: o model.val lê do disco nos dois
 # scripts, então as métricas seriam as mesmas)
@@ -251,13 +318,53 @@ python src/evaluation/benchmark_mem.py \
     --data data/processed/<modo>/data.yaml \
     --out results/tables/<modo>/table1_mem.csv \
     --test-images-dir data/processed/<modo>/images/test \
-    --skip-metrics
+    --skip-metrics [--rounds 5]
 ```
+
+O `--n-runs` das versões antigas foi substituído por `--rounds` (ainda é aceito,
+mas ignorado com um aviso). Os FPS medidos pelo protocolo antigo (100 chamadas,
+uma rodada) não são comparáveis com os atuais; não misture as duas tabelas.
+
+Para os gráficos, use `--suffix` para disco e memória não se sobrescreverem:
+
+```bash
+python src/evaluation/plot_results.py --csv results/tables/<modo>/table1_mem.csv \
+    --outdir results/figures/<modo> --suffix _mem
+```
+
+O gráfico de trade-off só é gerado se o CSV tiver mAP (o de memória, com
+`--skip-metrics`, não tem).
 
 Cada modo deve ser avaliado com o seu próprio `data.yaml` e a sua própria pasta
 de teste: avaliar um modelo treinado em um modo contra o teste do outro misturaria
 ground truths diferentes. Os dois scripts salvam um log da execução em
 `results/logs/` (tela + arquivo).
+
+## Escopo e desvios do artigo
+
+- **xl não treinado.** O artigo usa n, m e xl; o projeto treina só n e m, porque a
+  GPU de treino (RTX 3060, 12 GB) provavelmente não comporta o xl com batch 16.
+  Os scripts de benchmark e quantização aceitam o xl se houver pesos, mas o
+  `plot_results.py` desenha só Nano e Medium.
+- **Split.** O split aleatório por imagem (seed 42) reproduz o protocolo descrito
+  no artigo, mas o seed é do projeto. A EDA mostrou frames quase idênticos
+  entre treino e teste (21 das 181 imagens de teste, 11,6%, têm um vizinho com
+  distância de pHash ≤ 4 no treino, concentrados no CVC-ClinicDB), o que pode
+  inflar as métricas. Um split por grupo de sequência é uma pendência.
+- **Hardware.** Treino: Ryzen 5 5600, RTX 3060 12 GB. Inferência: notebook com
+  RTX 3050 6 GB e i5-13450HX. O artigo usou RTX 4090 no treino e um notebook
+  com RTX 3070 e i7-11800H na inferência. A GPU de inferência é inferior à do
+  artigo; a CPU é mais forte, o que pode favorecer o FPS de modelos pequenos
+  com batch 1.
+- **Condições de medição.** O FPS é sensível ao estado físico do notebook: uma
+  execução anterior com a GPU limitada (notebook em movimento) deu FPS 2,5 a
+  3,5 vezes menores e foi invalidada. Meça na tomada, em modo de alto
+  desempenho, com o notebook parado.
+- **Não especificado pelo artigo (fixado pelo projeto).** Aquecimento,
+  número de rodadas, sincronização da GPU, se a leitura do disco entra no FPS,
+  limiares de confiança e IoU do `predict`. Precisão e Recall do Ultralytics são
+  reportados num ponto de confiança escolhido por ele; o mAP@0.5 é a métrica
+  mais comparável.
 
 ## Notas
 
