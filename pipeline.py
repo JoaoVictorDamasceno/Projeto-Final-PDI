@@ -14,13 +14,21 @@ Modos (uma única flag):
     sem flag     -> modo "projeto": caixas por contorno + filtros (1917 caixas)
     --baseline   -> modo "baseline": nossa interpretação do artigo, sem filtros (1879 caixas)
 
-Tudo o que o modo produz fica em uma pasta própria, para um modo nunca
-sobrescrever o outro:
+Split (flags independentes da semente de treino):
 
-    data/processed/<modo>/
-    results/checkpoints/<modo>/
-    results/tables/<modo>/
-    results/figures/<modo>/
+    --split-mode random   (padrão) por imagem; com --split-seed 42 é o split de sempre
+    --split-mode group    por grupo (sequência no CVC, bloco de ids no ETIS, pHash no
+                          HyperKvasir); descarta o buffer do ETIS, então o total fica < 1808
+    --split-seed N        semente do split (padrão 42)
+
+Tudo o que o modo produz fica em uma pasta própria, para um modo nunca
+sobrescrever o outro. <pasta> = <modo> se random e seed 42; senão
+<modo>_<random|group>_s<split-seed> (mesma regra do consolidate_dataset.py):
+
+    data/processed/<pasta>/
+    results/checkpoints/<pasta>/
+    results/tables/<pasta>/
+    results/figures/<pasta>/
 
 Com --seed diferente de 42, o treino usa pastas próprias e os manifestos, tabelas
 e gráficos ganham o sufixo _s<seed>; os resultados da semente 42 não são tocados.
@@ -40,7 +48,7 @@ python pipeline.py \
     --hyperkvasir data/raw/HyperKvasir \
     --cvc-clinicdb data/raw/CVC-ClinicDB \
     --etis-larib data/raw/ETIS-LaribPolypDB \
-    --device 0 [--baseline] [--seed 42]
+    --device 0 [--baseline] [--seed 42] [--split-mode random|group] [--split-seed 42]
 """
 
 import argparse
@@ -57,6 +65,14 @@ FIGURES_BASE = ROOT / "results" / "figures"
 
 STEPS = ["data", "validate", "train", "quantize", "benchmark", "benchmark_mem", "plot"]
 DEFAULT_SEED = 42
+DEFAULT_SPLIT_SEED = 42
+
+
+def folder_name(mode, split_mode, split_seed):
+    # mesma regra de output_folder_name() em consolidate_dataset.py
+    if split_mode == "random" and split_seed == DEFAULT_SPLIT_SEED:
+        return mode
+    return f"{mode}_{split_mode}_s{split_seed}"
 
 
 def run(cmd):
@@ -83,34 +99,44 @@ def main():
     parser.add_argument("--baseline", action="store_true",
                         help="modo baseline: caixa única pela máscara inteira (CVC/ETIS) "
                              "e HyperKvasir sem filtro de contenção")
+    parser.add_argument("--split-mode", choices=("random", "group"), default="random",
+                        help="random: por imagem (padrão); group: por grupo, sem frames "
+                             "quase idênticos entre treino e teste")
+    parser.add_argument("--split-seed", type=int, default=DEFAULT_SPLIT_SEED,
+                        help="semente do split, separada da semente de treino (--seed)")
     parser.add_argument("--skip", nargs="*", default=[], choices=STEPS)
     args = parser.parse_args()
     py = sys.executable
 
     mode = "baseline" if args.baseline else "projeto"
     sfx = "" if args.seed == DEFAULT_SEED else f"_s{args.seed}"
-    data_dir = DATA_BASE / mode
-    ckpt_dir = CKPT_BASE / mode
-    tables_dir = TABLES_BASE / mode
-    figures_dir = FIGURES_BASE / mode
+    folder = folder_name(mode, args.split_mode, args.split_seed)
+    data_dir = DATA_BASE / folder
+    ckpt_dir = CKPT_BASE / folder
+    tables_dir = TABLES_BASE / folder
+    figures_dir = FIGURES_BASE / folder
     quant_manifest = ckpt_dir / f"quant_manifest{sfx}.json"
     table_disk = tables_dir / f"table1_results{sfx}.csv"
     table_mem = tables_dir / f"table1_mem{sfx}.csv"
-    print(f"=== MODO: {mode} | seed {args.seed} ===")
+    print(f"=== MODO: {mode} | split {args.split_mode} (seed {args.split_seed}) "
+          f"| pasta: {folder} | seed de treino {args.seed} ===")
 
     if "data" not in args.skip:
         cmd = [py, str(SRC / "data_prep" / "consolidate_dataset.py"),
                "--hyperkvasir", args.hyperkvasir,
                "--cvc-clinicdb", args.cvc_clinicdb,
                "--etis-larib", args.etis_larib,
-               "--out", str(DATA_BASE)]  # o consolidate grava em <out>/<modo>
+               "--out", str(DATA_BASE),  # o consolidate grava em <out>/<pasta>
+               "--split-mode", args.split_mode,
+               "--split-seed", str(args.split_seed)]
         if args.baseline:
             cmd.append("--baseline")
         run(cmd)
 
     if "validate" not in args.skip:
         cmd = [py, str(SRC / "data_prep" / "validate_dataset.py"),
-               "--data-dir", str(data_dir)]
+               "--data-dir", str(data_dir),
+               "--cvc-metadata", str(Path(args.cvc_clinicdb) / "metadata.csv")]
         if args.baseline:
             cmd.append("--baseline")
         run(cmd)
@@ -168,7 +194,7 @@ def main():
                  "--outdir", str(figures_dir),
                  "--suffix", f"{plot_sfx}{sfx}"])
 
-    print(f"\npipeline ({mode}, seed {args.seed}) concluído — resultados em:", ROOT / "results")
+    print(f"\npipeline ({folder}, seed de treino {args.seed}) concluído — resultados em:", ROOT / "results")
 
 
 if __name__ == "__main__":
