@@ -9,15 +9,16 @@ Encadeia as etapas do projeto na ordem certa:
     6. benchmark_mem  -> src/evaluation/benchmark_mem.py   (FPS com imagens em memória, sem métricas)
     7. gráficos       -> src/evaluation/plot_results.py    (disco e memória)
 
-Modos (uma única flag):
+Estratégias de caixas:
 
-    sem flag     -> modo "projeto": caixas por contorno + filtros (1917 caixas)
-    --baseline   -> modo "baseline": nossa interpretação do artigo, sem filtros (1879 caixas)
+    sem flag     -> modo "projeto": --boxes components (1917 caixas)
+    --baseline   -> modo "baseline": --boxes whole-mask (1879 caixas)
 
 Tudo o que o modo produz fica em uma pasta própria, para um modo nunca
 sobrescrever o outro:
 
-    data/processed/<modo>/
+    data/processed/<modo>/ (split random, padrão)
+    data/processed/<modo>_grouped/ (split por sequência)
     results/checkpoints/<modo>/
     results/tables/<modo>/
     results/figures/<modo>/
@@ -50,7 +51,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.resolve()
 SRC = ROOT / "src"
-DATA_BASE = ROOT / "data" / "processed"        # o consolidate acrescenta <modo> a este caminho
+DATA_BASE = ROOT / "data" / "processed"
 CKPT_BASE = ROOT / "results" / "checkpoints"
 TABLES_BASE = ROOT / "results" / "tables"
 FIGURES_BASE = ROOT / "results" / "figures"
@@ -80,6 +81,8 @@ def main():
                         help="rodadas de FPS por configuração nos benchmarks")
     parser.add_argument("--workspace", type=int, default=4,
                         help="GB de workspace do TensorRT na quantização")
+    parser.add_argument("--split", choices=("random", "grouped"), default="random",
+                        help="split dos dados; grouped mantém sequências de CVC/ETIS juntas")
     parser.add_argument("--baseline", action="store_true",
                         help="modo baseline: caixa única pela máscara inteira (CVC/ETIS) "
                              "e HyperKvasir sem filtro de contenção")
@@ -88,31 +91,34 @@ def main():
     py = sys.executable
 
     mode = "baseline" if args.baseline else "projeto"
+    boxes = "whole-mask" if args.baseline else "components"
+    experiment = mode if args.split == "random" else f"{mode}_{args.split}"
     sfx = "" if args.seed == DEFAULT_SEED else f"_s{args.seed}"
-    data_dir = DATA_BASE / mode
-    ckpt_dir = CKPT_BASE / mode
-    tables_dir = TABLES_BASE / mode
-    figures_dir = FIGURES_BASE / mode
+    data_dir = DATA_BASE / experiment
+    ckpt_dir = CKPT_BASE / experiment
+    tables_dir = TABLES_BASE / experiment
+    figures_dir = FIGURES_BASE / experiment
     quant_manifest = ckpt_dir / f"quant_manifest{sfx}.json"
     table_disk = tables_dir / f"table1_results{sfx}.csv"
     table_mem = tables_dir / f"table1_mem{sfx}.csv"
-    print(f"=== MODO: {mode} | seed {args.seed} ===")
+    print(f"=== MODO: {mode} | boxes {boxes} | split {args.split} | seed {args.seed} ===")
 
     if "data" not in args.skip:
         cmd = [py, str(SRC / "data_prep" / "consolidate_dataset.py"),
                "--hyperkvasir", args.hyperkvasir,
                "--cvc-clinicdb", args.cvc_clinicdb,
                "--etis-larib", args.etis_larib,
-               "--out", str(DATA_BASE)]  # o consolidate grava em <out>/<modo>
-        if args.baseline:
-            cmd.append("--baseline")
+               "--out", str(DATA_BASE),
+               "--output-name", experiment,
+               "--boxes", boxes,
+               "--split", args.split]
         run(cmd)
 
     if "validate" not in args.skip:
         cmd = [py, str(SRC / "data_prep" / "validate_dataset.py"),
                "--data-dir", str(data_dir)]
-        if args.baseline:
-            cmd.append("--baseline")
+        if args.split == "random":
+            cmd.append("--reference")
         run(cmd)
 
     if "train" not in args.skip:
@@ -168,7 +174,7 @@ def main():
                  "--outdir", str(figures_dir),
                  "--suffix", f"{plot_sfx}{sfx}"])
 
-    print(f"\npipeline ({mode}, seed {args.seed}) concluído — resultados em:", ROOT / "results")
+    print(f"\npipeline ({experiment}, seed {args.seed}) concluído — resultados em:", ROOT / "results")
 
 
 if __name__ == "__main__":

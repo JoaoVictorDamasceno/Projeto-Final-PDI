@@ -1,0 +1,64 @@
+{
+ "paper_reproduction": {
+  "images": {
+   "total": 1808,
+   "splits": {
+    "train": 1446,
+    "val": 181,
+    "test": 181
+   },
+   "sources": {
+    "hyperkvasir": 1000,
+    "cvcclinicdb": 612,
+    "etislarib": 196
+   }
+  },
+  "boxes": {
+   "components": {
+    "hyperkvasir": 1063,
+    "cvcclinicdb": 646,
+    "etislarib": 208
+   },
+   "whole-mask": {
+    "hyperkvasir": 1071,
+    "cvcclinicdb": 612,
+    "etislarib": 196
+   }
+  },
+  "hyperkvasir_noise_boxes": {
+   "101a484a-5a31-493d-97a9-3ec5650c8bb1": 1,
+   "73d8b58d-6320-43c6-8bec-3ed3e37f9269": 1,
+   "74138051-ac26-41c5-9bb9-c174f97c8434": 1,
+   "7e340833-b661-4357-a099-b8cd65c5e3f5": 1,
+   "8ea26706-d1f2-441c-93d1-0504fea75f06": 1,
+   "90d30949-a733-4e0e-8fdc-b8687e8548ad": 2,
+   "dc094129-83d2-4f78-a0d0-30fa97012255": 1,
+   "fff2bc86-e6ad-4ce5-989a-ab63a1c096b3": 1
+  }
+ },
+ "cvc_noise_ids": [
+  "88",
+  "585",
+  "575",
+  "541",
+  "525",
+  "495",
+  "470",
+  "428",
+  "419",
+  "353",
+  "345",
+  "314",
+  "270",
+  "258",
+  "241",
+  "231",
+  "213",
+  "214",
+  "201",
+  "184",
+  "168",
+  "14",
+  "118"
+ ]
+}
