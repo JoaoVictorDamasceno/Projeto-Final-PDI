@@ -49,6 +49,7 @@ TRAIN_HPARAMS = dict(
     cos_lr=True,
     seed=42,
     patience=0,  # sem early stopping, pra bater as 100 épocas do artigo mesmo
+    workers=2,
 )
 DEFAULT_SEED = TRAIN_HPARAMS["seed"]
 
