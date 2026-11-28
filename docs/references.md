@@ -20,8 +20,8 @@ de reuso).
 
 | Item                                                       | Artigo      | Onde está no projeto                                                    |
 | ---------------------------------------------------------- | ----------- | ----------------------------------------------------------------------- |
-| Fontes de dados e total de 1.808 imagens únicas            | Seção 3.1   | `consolidate_dataset.py`, `validate_dataset.py`                         |
-| Split 80/10/10 por imagem: 1446 / 181 / 181                | Seção 3.1   | `consolidate_dataset.py` (`SPLIT_RATIOS`)                               |
+| Fontes de dados e total de 1.808 imagens únicas            | Seção 3.1   | `src/data_prep/consolidate_dataset.py`, `validate_dataset.py`           |
+| Split 80/10/10 por imagem: 1446 / 181 / 181                | Seção 3.1   | `--split random`; `src/data_prep/core/split.py` (`RATIOS`, `SEED`)       |
 | Pesos pré-treinados no COCO e fine-tuning                  | Seção 3.2   | `train_yolo.py` (`MODEL_MAP`)                                           |
 | Variantes n, m, xl; YOLOv9 como t, m, e                    | 3.2, nota 1 | `train_yolo.py` (`MODEL_MAP`); o projeto treina só n e m (ver abaixo)   |
 | 640×640, 100 épocas, batch 16, Adam (lr 1e-3), cosine      | Seção 3.3   | `train_yolo.py` (`TRAIN_HPARAMS`)                                       |
@@ -30,22 +30,28 @@ de reuso).
 | Limiar de 60 FPS (orçamento de 100 ms, Kader et al. 2026)  | Intro, 3.4  | `benchmark.py`, `benchmark_mem.py`, `plot_results.py` (`FPS_THRESHOLD`) |
 | Precisão, Recall e mAP@0.5 com IoU ≥ 0.5                   | Seção 3.4   | `benchmark.py` (`evaluate_metrics`)                                     |
 
+Na interface atual de preparação, `whole-mask` corresponde à interpretação
+baseline descrita abaixo e `components` à variante do projeto. A divisão do
+artigo é `--split random`; `--split grouped` é uma alternativa do projeto para
+manter sequências de CVC e ETIS no mesmo split. O validador compara as contagens
+de referência com `--reference`.
+
 ## Onde o projeto diverge ou o artigo não especifica
 
 Status:
-**baseline (interpretação)** = o modo `baseline` segue a nossa leitura do artigo neste ponto, que não é confirmada;
-**variante do projeto** = só o modo `projeto` diverge;
-**não especificado** = o artigo não informa, e o projeto fixou um valor nos dois modos;
+**baseline (interpretação)** = `whole-mask` segue a nossa leitura do artigo neste ponto, que não é confirmada;
+**variante do projeto** = `components` aplica as regras adicionais descritas abaixo;
+**não especificado** = o artigo não informa, e o projeto fixou um valor;
 **interpretação** = o artigo é ambíguo e o projeto adotou uma leitura;
 **desvio de escopo** = o projeto não cobre algo que o artigo cobre.
 
 | Ponto                               | O que o artigo diz                                                                       | O que o projeto faz                                                                                                                                                                                                 | Status                                         |
 | ----------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Caixas do CVC-ClinicDB e ETIS-Larib | Geradas a partir das coordenadas extremas de cada máscara (Seção 3.1)                    | `baseline`: uma caixa pelos extremos de toda a máscara. `projeto`: uma caixa por contorno externo, `MIN_CONTOUR_AREA_PX = 2` (entrada 004). O texto não diz se "cada máscara" é a imagem inteira ou cada componente | baseline (interpretação) / variante do projeto |
-| Caixas do HyperKvasir               | Usa as caixas fornecidas                                                                 | `baseline`: todas as caixas do JSON. `projeto`: descarta a caixa 100% contida em outra (entrada 003)                                                                                                                | baseline fiel / variante do projeto            |
-| Filtragem de ruído                  | Não descreve                                                                             | Só no modo `projeto` (entradas 003 e 004)                                                                                                                                                                           | variante do projeto                            |
-| Total de caixas                     | Não informa                                                                              | `baseline`: 1879. `projeto`: 1917                                                                                                                                                                                   | não especificado                               |
-| Seed do split                       | Descreve split aleatório por imagem, sem seed nem lista de imagens                       | `seed=42`: o split é do projeto, não é o do artigo. As mesmas imagens por split nos dois modos                                                                                                                      | não especificado                               |
+| Caixas do CVC-ClinicDB e ETIS-Larib | Geradas a partir das coordenadas extremas de cada máscara (Seção 3.1)                    | `whole-mask`: uma caixa pelos extremos de toda a máscara. `components`: uma caixa por contorno externo, `MIN_CONTOUR_AREA_PX = 2` (entrada 004). O texto não diz se "cada máscara" é a imagem inteira ou cada componente | baseline (interpretação) / variante do projeto |
+| Caixas do HyperKvasir               | Usa as caixas fornecidas                                                                 | `whole-mask`: todas as caixas do JSON. `components`: descarta a caixa 100% contida em outra (entrada 003)                                                                                                           | baseline fiel / variante do projeto            |
+| Filtragem de ruído                  | Não descreve                                                                             | Só em `components` (entradas 003 e 004)                                                                                                                                                                             | variante do projeto                            |
+| Total de caixas                     | Não informa                                                                              | `whole-mask`: 1879. `components`: 1917                                                                                                                                                                              | não especificado                               |
+| Seed e divisão                      | Descreve split aleatório por imagem, sem seed nem lista de imagens                       | `--split random` usa seed 42 e mantém a divisão igual entre estratégias. `--split grouped` mantém grupos de frames juntos; é alternativa do projeto                                                               | não especificado                               |
 | Variantes treinadas                 | n, m e xl de cada modelo                                                                 | Só n e m. O xl não foi treinado por limite de VRAM da GPU de treino (12 GB)                                                                                                                                         | desvio de escopo                               |
 | Medição do FPS                      | Imagens processadas / tempo total de execução; 60 FPS como requisito de inferência       | Duas medições: `benchmark.py` (inclui leitura do disco) e `benchmark_mem.py` (imagens em memória), entrada 006                                                                                                      | interpretação                                  |
 | Protocolo de FPS                    | Não menciona aquecimento, repetições, desvio, sincronização da GPU nem ordem das imagens | Todas as imagens de teste por rodada, 10 chamadas e uma passada completa de aquecimento, 5 rodadas (padrão) com média e desvio, sincronização da GPU após cada chamada                                              | não especificado                               |
