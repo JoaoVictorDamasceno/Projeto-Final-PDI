@@ -20,141 +20,20 @@ python src/evaluation/benchmark.py --quant-manifest results/checkpoints/<modo>/q
 import argparse
 import gc
 import json
-import subprocess
-import sys
-import time
-from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-class _Tee:
-    def __init__(self, stream, logfile):
-        self._stream, self._logfile = stream, logfile
-
-    def write(self, text):
-        self._stream.write(text)
-        self._logfile.write(text)
-        return len(text)
-
-    def flush(self):
-        self._stream.flush()
-        self._logfile.flush()
-
-    def __getattr__(self, name):
-        return getattr(self._stream, name)
-
-
-def _setup_log(prefix):
-    pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    pre.add_argument("--log-dir", default=str(ROOT / "results" / "logs"))
-    known, _ = pre.parse_known_args()
-    log_dir = Path(known.log_dir)
-    log_dir.mkdir(parents=True, exist_ok=True)
-    path = log_dir / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.log"
-    logfile = open(path, "w", encoding="utf-8", buffering=1)
-    sys.stdout = _Tee(sys.__stdout__, logfile)
-    sys.stderr = _Tee(sys.__stderr__, logfile)
-    return path
-
-
 # O log tem de ser instalado antes de importar o ultralytics, para os avisos dele irem ao arquivo.
-LOG_PATH = _setup_log("benchmark")
+from benchmark_common import (DRIFT_WARN_PCT, FPS_THRESHOLD, ROOT, evaluate_metrics,
+                             gpu_snapshot, measure_fps, parse_model_key,
+                             print_versions, setup_log)
+
+LOG_PATH = setup_log("benchmark")
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import torch  # noqa: E402
 import ultralytics  # noqa: E402
 from ultralytics import YOLO  # noqa: E402
-
-FPS_THRESHOLD = 60
-DRIFT_WARN_PCT = 5.0
-
-
-def print_versions():
-    print(f"[versões] ultralytics={ultralytics.__version__} torch={torch.__version__}")
-    try:
-        import tensorrt
-        print(f"[versões] tensorrt={tensorrt.__version__}")
-    except Exception:
-        print("[versões] tensorrt não importável neste ambiente")
-
-
-def _sync(device):
-    d = str(device)
-    if d == "cpu" or not torch.cuda.is_available():
-        return
-    try:
-        torch.cuda.synchronize(int(d) if d.isdigit() else d)
-    except Exception:
-        torch.cuda.synchronize()
-
-
-def gpu_snapshot(device="0"):
-    nan = (float("nan"), float("nan"), float("nan"))
-    try:
-        cmd = ["nvidia-smi", "--query-gpu=clocks.sm,temperature.gpu,power.draw",
-               "--format=csv,noheader,nounits"]
-        if str(device).isdigit():
-            cmd += ["-i", str(device)]
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
-        clock, temp, power = [float(x) for x in out.strip().splitlines()[0].split(",")]
-        return clock, temp, power
-    except Exception:
-        return nan
-
-
-def measure_fps(model: YOLO, images, imgsz=640, warmup_calls=10, warmup_rounds=1,
-                rounds=5, device="0"):
-    for _ in range(warmup_calls):
-        model.predict(images[0], imgsz=imgsz, verbose=False, device=device)
-    _sync(device)
-
-    # Passadas completas descartadas: aquecem o modelo e o cache de disco, não só a primeira imagem.
-    for _ in range(warmup_rounds):
-        for img in images:
-            model.predict(img, imgsz=imgsz, verbose=False, device=device)
-    _sync(device)
-
-    fps_rounds, lat_ms = [], []
-    for _ in range(rounds):
-        times = []
-        _sync(device)
-        for img in images:
-            t0 = time.perf_counter()
-            model.predict(img, imgsz=imgsz, verbose=False, device=device)
-            # Sincroniza após cada chamada para o tempo incluir todo o trabalho da GPU.
-            _sync(device)
-            times.append(time.perf_counter() - t0)
-        # FPS da rodada = imagens / soma dos tempos por chamada (definição do artigo, Seção 3.4).
-        fps_rounds.append(len(images) / sum(times))
-        lat_ms.extend(t * 1000.0 for t in times)
-
-    fps_arr = np.array(fps_rounds)
-    return {
-        "mean": float(fps_arr.mean()),
-        "std": float(fps_arr.std(ddof=1)) if len(fps_arr) > 1 else 0.0,
-        "min": float(fps_arr.min()),
-        "max": float(fps_arr.max()),
-        "per_round": fps_rounds,
-        "lat_mean_ms": float(np.mean(lat_ms)),
-        "lat_p95_ms": float(np.percentile(lat_ms, 95)),
-    }
-
-
-def evaluate_metrics(model: YOLO, data_yaml: str, imgsz=640, device="0"):
-    metrics = model.val(data=data_yaml, imgsz=imgsz, split="test", device=device, verbose=False)
-    return float(metrics.box.mp), float(metrics.box.mr), float(metrics.box.map50)
-
-
-def parse_model_key(model_key: str):
-    arch_raw, variant_raw = model_key.split("_")
-    arch_display = arch_raw.replace("yolov", "YOLOv")
-    variant_display = {"n": "Nano (n)", "m": "Medium (m)", "xl": "Extra-large (xl)"}.get(
-        variant_raw, variant_raw)
-    return arch_display, variant_display
-
 
 def main():
     parser = argparse.ArgumentParser(description="Benchmark FPS + métricas de detecção")
@@ -178,7 +57,7 @@ def main():
 
     if args.n_runs is not None:
         print("[aviso] --n-runs foi substituído por --rounds (todas as imagens por rodada); ignorado.")
-    print_versions()
+    print_versions(ultralytics, torch)
 
     with open(args.quant_manifest) as f:
         quant_manifest = json.load(f)
@@ -197,7 +76,7 @@ def main():
             print(f"\n=== avaliando {arch_display} {variant_display} [{label}] ===")
             model = YOLO(weights_path)
 
-            res = measure_fps(model, test_images, imgsz=args.imgsz,
+            res = measure_fps(model, test_images, torch, np, imgsz=args.imgsz,
                               warmup_calls=args.warmup_calls, warmup_rounds=args.warmup_rounds,
                               rounds=args.rounds, device=args.device)
             clock, temp, power = gpu_snapshot(args.device)
